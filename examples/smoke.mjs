@@ -95,6 +95,26 @@ const tests = {
     if (!r.ok) throw new Error(JSON.stringify(j));
     return j.content[0].text + ' / stop_reason=' + j.stop_reason;
   },
+  async tools() {
+    const weather = { type: 'function', function: { name: 'get_weather', description: 'Current weather for a city.', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } } };
+    const ask = [{ role: 'user', content: 'What is the weather in Paris?' }];
+    const j = await chat({ tools: [weather], tool_choice: 'required', messages: ask });
+    const call = j.choices[0].message.tool_calls?.[0];
+    if (!call) throw new Error('no tool call: ' + JSON.stringify(j.choices[0]));
+    const done = await chat({
+      tools: [weather],
+      messages: [...ask, j.choices[0].message, { role: 'tool', tool_call_id: call.id, content: '18 °C and sunny' }],
+    });
+    return `${j.choices[0].finish_reason} ${call.function.name}(${call.function.arguments}) → ${done.choices[0].message.content}`;
+  },
+  async anthropicTools() {
+    const tool = { name: 'get_weather', description: 'Current weather for a city.', input_schema: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } };
+    const r = await fetch(ORIGIN + '/v1/messages', { method: 'POST', headers: { 'x-api-key': KEY, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' }, body: JSON.stringify({ model: 'haiku', max_tokens: 200, tools: [tool], tool_choice: { type: 'any' }, messages: [{ role: 'user', content: 'Weather in Oslo?' }] }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(JSON.stringify(j));
+    const use = j.content.find((b) => b.type === 'tool_use');
+    return `stop_reason=${j.stop_reason} ${use?.name}(${JSON.stringify(use?.input)})`;
+  },
   async sdkJs() {
     const r = await fetch(ORIGIN + '/sdk.js');
     return `HTTP ${r.status}, ${(await r.text()).length} bytes`;
@@ -107,7 +127,8 @@ const tests = {
 
 const EXPECT = {
   text: /pong/i, systemPrompt: /^\W*arr/i, statelessHistory: /ada/i, image: /red/i, textFile: /7731/,
-  jsonSchema: /"name":/, session: /88/, streaming: /1, ?2, ?3, ?4, ?5/, anthropic: /bridge ok/i, sdkJs: /HTTP 200/, noAuth: /HTTP 401/,
+  jsonSchema: /"name":/, session: /88/, streaming: /1, ?2, ?3, ?4, ?5/, anthropic: /bridge ok/i,
+  tools: /^tool_calls get_weather\(.*paris.*\) → .*18/i, anthropicTools: /^stop_reason=tool_use get_weather\(.*oslo/i, sdkJs: /HTTP 200/, noAuth: /HTTP 401/,
 };
 let failures = 0;
 const only = process.argv[2];

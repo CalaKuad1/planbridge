@@ -14,7 +14,11 @@
 //   ARGS?         -> replies with its argv as JSON
 //   COUNT_BLOCKS? -> replies with "<images> images, <documents> documents, <texts> texts"
 //   otherwise     -> "echo: <text of the message>"
-// With --json-schema it returns structured_output {"echo": "<text>"}.
+// With --json-schema it returns structured_output {"echo": "<text>"}, except
+// for a client-tools schema (one with a "calls" property): then it returns
+//   PLAN={json}   -> that JSON (the rest of the line) as structured_output
+//   otherwise     -> {"text": <the reply above>, "calls": []}
+// and stop_reason "tool_use", as the real CLI reports for structured output.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 
@@ -75,13 +79,15 @@ process.stdin.on('end', async () => {
   } else reply = `echo: ${text}`;
 
   const schema = arg('--json-schema');
+  const toolPlan = schema && JSON.parse(schema).properties?.calls ? planOf(text, reply) : null;
+  const structured = toolPlan || (schema ? { echo: text } : null);
   const usage = { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 100, output_tokens: 7, output_tokens_details: { thinking_tokens: 3 } };
 
   out({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start', message: { model } } });
   out({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } } });
   out({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '' } } });
   out({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } } });
-  const pieces = schema ? [JSON.stringify({ echo: text })] : reply.match(/.{1,6}/gs) || [''];
+  const pieces = structured ? [JSON.stringify(structured)] : reply.match(/.{1,6}/gs) || [''];
   for (const p of pieces) {
     out({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: p } } });
   }
@@ -94,10 +100,16 @@ process.stdin.on('end', async () => {
     type: 'result',
     subtype: 'success',
     is_error: false,
-    stop_reason: 'end_turn',
-    result: schema ? JSON.stringify({ echo: text }) : reply,
-    ...(schema ? { structured_output: { echo: text } } : {}),
+    stop_reason: toolPlan ? 'tool_use' : 'end_turn',
+    result: structured ? JSON.stringify(structured) : reply,
+    ...(structured ? { structured_output: structured } : {}),
     total_cost_usd: 0.0001,
     usage,
   });
 });
+
+function planOf(text, reply) {
+  const i = text.lastIndexOf('PLAN=');
+  if (i < 0) return { text: reply, calls: [] };
+  return JSON.parse(text.slice(i + 5).split('\n')[0]);
+}

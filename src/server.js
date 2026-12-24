@@ -7,6 +7,7 @@ import { runClaude, lastRateLimit, pool, shutdown } from './claude.js';
 import { convertMessages, textOf } from './convert.js';
 import { sessions } from './sessions.js';
 import { httpError, pickModel, pickEffort, pickSchema, validateSessionId } from './params.js';
+import { planTools, readToolOutput } from './tools.js';
 
 // ---------- limits: concurrency + requests per minute ----------
 let active = 0;
@@ -104,7 +105,11 @@ const sse = (res) =>
 async function runTurn(req, res, { body, messages, respond }) {
   const model = pickModel(body.model, config.defaultModel);
   const effort = pickEffort(body, config.defaultEffort);
-  const { schema, extra } = pickSchema(body);
+  // with tools, the answer is a JSON tool plan (see tools.js)
+  const tools = planTools(body);
+  const picked = pickSchema(body);
+  const schema = tools ? tools.schema : picked.schema;
+  const extra = [picked.extra, tools?.prompt].filter(Boolean).join('\n\n');
   let convId = validateSessionId(body.session_id || body.metadata?.session_id || req.headers['x-session-id']);
   if (!convId && body.session === true) convId = sessions.newId();
 
@@ -126,7 +131,7 @@ async function runTurn(req, res, { body, messages, respond }) {
     try {
       if (convId) res.setHeader('X-Session-Id', convId);
       const ev = runClaude({ content, model, effort, systemPrompt, jsonSchema: schema, session, signal: ac.signal });
-      await respond(ev, { model, convId });
+      await respond(ev, { model, convId, tools });
       if (convId) sessions.touch(convId, model);
     } finally {
       res.off('close', onClose);
@@ -147,7 +152,10 @@ async function openaiChat(req, res) {
   await runTurn(req, res, {
     body,
     messages: body.messages,
-    respond: (ev, ctx) => (body.stream ? openaiStream(res, ev, body, ctx) : openaiJson(res, ev, ctx)),
+    respond: (ev, ctx) =>
+      ctx.tools
+        ? body.stream ? openaiToolStream(res, ev, body, ctx) : openaiToolJson(res, ev, ctx)
+        : body.stream ? openaiStream(res, ev, body, ctx) : openaiJson(res, ev, ctx),
   });
 }
 
@@ -219,7 +227,10 @@ async function anthropicMessages(req, res) {
   await runTurn(req, res, {
     body,
     messages,
-    respond: (ev, ctx) => (body.stream ? anthropicStream(res, ev, ctx) : anthropicJson(res, ev, ctx)),
+    respond: (ev, ctx) =>
+      ctx.tools
+        ? body.stream ? anthropicToolStream(res, ev, ctx) : anthropicToolJson(res, ev, ctx)
+        : body.stream ? anthropicStream(res, ev, ctx) : anthropicJson(res, ev, ctx),
   });
 }
 
@@ -279,6 +290,125 @@ function anthropicStream(res, ev, { model: requested }) {
       if (r.structured !== undefined) send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: r.text } });
       send('content_block_stop', { index: 0 });
       send('message_delta', { delta: { stop_reason: anthropicStop(r.stopReason), stop_sequence: null }, usage: anthropicUsage(r.rawUsage) });
+      send('message_stop', {});
+      res.end();
+      resolve();
+    });
+  });
+}
+
+// ---------- client tools (see tools.js) ----------
+// With tools the CLI answers once, with JSON (no token stream), so streamed
+// responses send every event at the end.
+
+const toolOut = (r, tools, prefix) => readToolOutput(r.structured, tools, prefix) || { text: r.text || '', calls: [] };
+// The CLI produces structured output through a tool call of its own and so
+// reports stop_reason "tool_use"; with no calls of ours the turn just ended.
+const noCallStop = (r) => (r.stopReason === 'max_tokens' ? 'max_tokens' : 'end_turn');
+const openaiToolCalls = (calls) =>
+  calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.input) } }));
+
+function openaiToolJson(res, ev, { convId, tools }) {
+  return new Promise((resolve, reject) => {
+    ev.on('error', reject);
+    ev.on('done', (r) => {
+      const out = toolOut(r, tools, 'call_');
+      const message = { role: 'assistant', content: out.text || (out.calls.length ? null : '') };
+      if (out.calls.length) message.tool_calls = openaiToolCalls(out.calls);
+      sendJson(res, 200, {
+        id: newId('chatcmpl-'),
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model: r.model,
+        choices: [{ index: 0, message, finish_reason: out.calls.length ? 'tool_calls' : finishReason(noCallStop(r)) }],
+        usage: r.usage,
+        ...(convId ? { session_id: convId } : {}),
+      });
+      resolve();
+    });
+  });
+}
+
+function openaiToolStream(res, ev, body, { model: requested, convId, tools }) {
+  return new Promise((resolve, reject) => {
+    const id = newId('chatcmpl-');
+    const created = Math.floor(Date.now() / 1000);
+    let model = requested;
+    const write = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+    const chunk = (delta, finish = null, extra = {}) =>
+      write({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta, finish_reason: finish }], ...extra });
+    ev.on('init', (i) => (model = i.model || model));
+    ev.on('error', reject); // nothing is sent before 'done', so errors keep their HTTP status
+    ev.on('done', (r) => {
+      const out = toolOut(r, tools, 'call_');
+      sse(res);
+      chunk({ role: 'assistant', content: '' }, null, convId ? { session_id: convId } : {});
+      if (out.text) chunk({ content: out.text });
+      openaiToolCalls(out.calls).forEach((tc, index) => chunk({ tool_calls: [{ index, ...tc }] }));
+      chunk({}, out.calls.length ? 'tool_calls' : finishReason(noCallStop(r)));
+      if (body.stream_options?.include_usage) write({ id, object: 'chat.completion.chunk', created, model, choices: [], usage: r.usage });
+      res.end('data: [DONE]\n\n');
+      resolve();
+    });
+  });
+}
+
+function anthropicToolBlocks(out) {
+  const blocks = [];
+  if (out.text) blocks.push({ type: 'text', text: out.text });
+  for (const c of out.calls) blocks.push({ type: 'tool_use', id: c.id, name: c.name, input: c.input });
+  if (!blocks.length) blocks.push({ type: 'text', text: '' });
+  return blocks;
+}
+
+function anthropicToolJson(res, ev, { convId, tools }) {
+  return new Promise((resolve, reject) => {
+    ev.on('error', reject);
+    ev.on('done', (r) => {
+      const out = toolOut(r, tools, 'toolu_');
+      sendJson(res, 200, {
+        id: newId('msg_'),
+        type: 'message',
+        role: 'assistant',
+        model: r.model,
+        content: anthropicToolBlocks(out),
+        stop_reason: out.calls.length ? 'tool_use' : noCallStop(r),
+        stop_sequence: null,
+        usage: anthropicUsage(r.rawUsage),
+        ...(convId ? { session_id: convId } : {}),
+      });
+      resolve();
+    });
+  });
+}
+
+function anthropicToolStream(res, ev, { model: requested, tools }) {
+  return new Promise((resolve, reject) => {
+    const id = newId('msg_');
+    let model = requested;
+    const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);
+    ev.on('init', (i) => (model = i.model || model));
+    ev.on('error', reject); // nothing is sent before 'done', so errors keep their HTTP status
+    ev.on('done', (r) => {
+      const out = toolOut(r, tools, 'toolu_');
+      sse(res);
+      send('message_start', {
+        message: { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } },
+      });
+      anthropicToolBlocks(out).forEach((b, index) => {
+        if (b.type === 'text') {
+          send('content_block_start', { index, content_block: { type: 'text', text: '' } });
+          if (b.text) send('content_block_delta', { index, delta: { type: 'text_delta', text: b.text } });
+        } else {
+          send('content_block_start', { index, content_block: { type: 'tool_use', id: b.id, name: b.name, input: {} } });
+          send('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } });
+        }
+        send('content_block_stop', { index });
+      });
+      send('message_delta', {
+        delta: { stop_reason: out.calls.length ? 'tool_use' : noCallStop(r), stop_sequence: null },
+        usage: anthropicUsage(r.rawUsage),
+      });
       send('message_stop', {});
       res.end();
       resolve();

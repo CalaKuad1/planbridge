@@ -1,5 +1,6 @@
 // Converts OpenAI-style messages (and native Anthropic blocks) into the content Claude Code accepts.
 import { httpError } from './params.js';
+import { toolCallText, openaiToolCallsToBlocks, toolResultOpen, TOOL_RESULT_CLOSE } from './tools.js';
 
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
 const MAX_REMOTE_BYTES = 20 * 1024 * 1024;
@@ -95,6 +96,16 @@ async function partToBlocks(part) {
       if (part.source?.type === 'url') return [await urlToBlock(part.source.url, part.title)];
       return [part];
     }
+    case 'tool_use':
+      // native Anthropic tool call from an earlier assistant turn, replayed as text
+      return [{ type: 'text', text: toolCallText(part) }];
+    case 'tool_result':
+      // native Anthropic tool result, replayed as text
+      return [
+        { type: 'text', text: toolResultOpen(part.tool_use_id, part.is_error) },
+        ...(await contentToBlocks(part.content)),
+        { type: 'text', text: TOOL_RESULT_CLOSE },
+      ];
     default:
       return [];
   }
@@ -146,15 +157,26 @@ export async function convertMessages(messages, { onlyNew = false } = {}) {
       text: 'Here is the conversation so far. Continue it naturally; do not mention this transcript unless relevant.\n<conversation_history>',
     });
     for (const m of history) {
-      const role = m.role === 'assistant' ? 'assistant' : m.role === 'tool' ? 'tool_result' : 'user';
+      if (m.role === 'tool') {
+        content.push({ type: 'text', text: toolResultOpen(m.tool_call_id) });
+        content.push(...(await contentToBlocks(m.content)));
+        content.push({ type: 'text', text: TOOL_RESULT_CLOSE });
+        continue;
+      }
+      const role = m.role === 'assistant' ? 'assistant' : 'user';
       content.push({ type: 'text', text: `<${role}>` });
       content.push(...(await contentToBlocks(m.content)));
+      if (m.role === 'assistant') content.push(...openaiToolCallsToBlocks(m.tool_calls));
       content.push({ type: 'text', text: `</${role}>` });
     }
     content.push({ type: 'text', text: '</conversation_history>\n\nNew user message:' });
   }
   for (const m of current) {
-    if (m.role === 'tool') content.push({ type: 'text', text: `Tool result: ${textOf(m.content)}` });
+    if (m.role === 'tool') {
+      content.push({ type: 'text', text: toolResultOpen(m.tool_call_id) });
+      content.push(...(await contentToBlocks(m.content)));
+      content.push({ type: 'text', text: TOOL_RESULT_CLOSE });
+    }
     else content.push(...(await contentToBlocks(m.content)));
   }
 
