@@ -11,10 +11,14 @@ Base: `http://127.0.0.1:3456`. Auth on every `/v1/*` route: `Authorization: Bear
 | `stream` | SSE chunks in OpenAI format; `stream_options.include_usage` adds a usage chunk. |
 | `reasoning_effort` | `low` · `medium` · `high` · `xhigh` · `max` (`minimal` → `low`). |
 | `response_format` | `{type:"json_schema", json_schema:{schema}}` (validated) or `{type:"json_object"}`. |
+| `tools` | `[{type:"function", function:{name, description, parameters}}]`. Calls come back in `message.tool_calls` (`arguments` is a JSON string) with `finish_reason:"tool_calls"`; send results as `{role:"tool", tool_call_id, content}`. |
+| `tool_choice` | `"auto"` (default) · `"required"` · `{type:"function", function:{name}}` · `"none"`. `parallel_tool_calls:false` allows one call. |
 | `session_id` | PlanBridge extension: stable id of a conversation. After the first turn send only the new user message(s). |
 | `session: true` | PlanBridge extension: create a session; its id comes back as `session_id` and in the `X-Session-Id` header. |
 
-Ignored: `temperature`, `top_p`, `max_tokens`, `stop`, `n`, `tools`, `tool_choice`, `seed`.
+Ignored: `temperature`, `top_p`, `max_tokens`, `stop`, `n`, `seed`.
+
+With `tools`, `stream:true` sends the whole answer (text and `tool_calls` deltas) at the end.
 
 Response: standard `chat.completion` plus `session_id` (if any) and `parsed` (json_schema). `usage.completion_tokens_details.reasoning_tokens` counts thinking.
 
@@ -26,7 +30,7 @@ Content parts:
 
 ## POST /v1/messages (Anthropic format)
 
-`model`, `system` (string or blocks), `messages`, `stream`, `thinking.budget_tokens` (mapped to effort), `output_config.effort`, `output_config.format` (json_schema), `metadata.session_id`. Returns a standard Message / SSE events with a single text block.
+`model`, `system` (string or blocks), `messages`, `stream`, `thinking.budget_tokens` (mapped to effort), `output_config.effort`, `output_config.format` (json_schema), `metadata.session_id`, `tools` (`{name, description, input_schema}`), `tool_choice` (`auto` · `any` · `{type:"tool", name}` · `none`, `disable_parallel_tool_use`). Returns a standard Message / SSE events: one text block, plus `tool_use` blocks (`stop_reason:"tool_use"`) when the model calls tools. Send results as `tool_result` blocks.
 
 ## Other routes
 

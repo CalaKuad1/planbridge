@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Tools (function calling)** on both APIs: `tools` in OpenAI or Anthropic format, `tool_choice` (`auto`, `required` / `any`, a named tool, `none`), parallel calls (`parallel_tool_calls` / `disable_parallel_tool_use`). Answers come back as `tool_calls` or `tool_use` blocks, also in streaming; `role: "tool"` messages and `tool_result` blocks are sent back to Claude as transcript text. Built on the existing `--json-schema` path, so the CLI still runs with no tools of its own.
+- The smoke test covers a tool round trip on both APIs.
+
 ## 1.2.0
 
 - **Integration tests against a fake Claude Code CLI** (`test/fixtures/fake-claude.mjs`): 35 tests covering both API formats, streaming, sessions, files, errors, timeouts, limits, disconnects and the warm pool, in ~6 s on every OS in CI.

@@ -175,13 +175,22 @@ Reference: https://github.com/CalaKuad1/planbridge/blob/main/skills/planbridge/S
 | 📄 PDFs and text files | `file` parts: PDF, txt, md, csv, json, code… |
 | 🧠 Conversations | send the full history (stateless) **or** pass `session_id` and send only the new message |
 | 🧩 Structured output | `response_format: json_schema` (validated, also returned as `parsed`) or `json_object` |
+| 🛠️ Tools (function calling) | your app's `tools` in either format, `tool_choice` `auto` / `required` (`any`) / one tool / `none`, parallel calls; answers come back as `tool_calls` or `tool_use` ([details](#tools-function-calling)) |
 | 🤔 Thinking effort | `reasoning_effort: low … max`; thinking tokens reported in `usage` |
 | 🎛️ Models | `sonnet`, `opus`, `haiku`, `fable` or full ids like `claude-opus-5-5` |
 | 📊 Plan usage | `GET /v1/limits` and `planbridge status` show your 5-hour and 7-day usage |
 | ⚡ Warm pool | keeps a Claude Code process pre-started for your next request: first token in ~1.5 s instead of ~2.5 s |
 | 🛡️ Guard rails | local key, localhost-only, 2 parallel / 30 per minute by default, timeouts, cancels on disconnect |
 
-**Not supported:** function calling / `tools`, `temperature` / `top_p` / `max_tokens` (ignored), embeddings, image generation, and the *text* of the model's thinking (Claude Code doesn't return it). The first token arrives in about 1.5 s (about 2.5 s after a pause). Requests use your plan's normal limits.
+**Not supported:** `temperature` / `top_p` / `max_tokens` (ignored), embeddings, image generation, and the *text* of the model's thinking (Claude Code doesn't return it). The first token arrives in about 1.5 s (about 2.5 s after a pause). Requests use your plan's normal limits.
+
+### Tools (function calling)
+
+Send `tools` as you would to OpenAI (`{type: "function", function: {name, description, parameters}}`) or Anthropic (`{name, description, input_schema}`). The model answers with OpenAI `tool_calls` (`finish_reason: "tool_calls"`) or Anthropic `tool_use` blocks (`stop_reason: "tool_use"`). Your app runs the tool and sends the result back as a `role: "tool"` message or a `tool_result` block, as with the real APIs, so agent frameworks and SDK tool helpers work unchanged.
+
+Claude Code still runs with no tools of its own. PlanBridge describes your tools in the system prompt and asks for a structured answer (`--json-schema`) that lists the calls. Each call's input follows that tool's schema. `tool_choice` maps to the schema: `required` / `any` and a named tool need at least one call, `auto` allows none, and `none` sends the request without tools. `parallel_tool_calls: false` and `disable_parallel_tool_use` allow at most one call.
+
+Limits: with tools the answer arrives in one piece, so `stream: true` gets valid tool-call events but all at the end. Earlier tool calls and results reach Claude as transcript text, not as native blocks. Text next to tool calls always comes before them. Only your own (custom/function) tools are supported, not server tools such as web search.
 
 Memory, web search and agents are intentionally left to your app, so each app can do them its own way. The skill teaches Claude the patterns: a structured-output agent loop, app-side memory, and passing in search results ([snippets](skills/planbridge/references/snippets.md)).
 
@@ -288,7 +297,7 @@ PlanBridge stays a small, plain model API. Memory, search and agents belong in y
 
 Next, if people need them:
 
-- **Native OpenAI `tools` field**, so agent frameworks (LangChain, Vercel AI SDK…) work unchanged. Until then, the [structured-output agent loop](skills/planbridge/references/snippets.md#agent-loop-with-structured-output-function-calling-without-tools) covers the same ground.
+- **Token streaming for tool calls.** With tools, answers currently arrive in one piece at the end of the stream.
 - **Homebrew and winget packages**, for installing without Node tooling.
 - **The model's thinking text**, as soon as Claude Code returns it.
 

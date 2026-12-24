@@ -123,13 +123,22 @@ Referencia: https://github.com/CalaKuad1/planbridge/blob/main/skills/planbridge/
 | 📄 PDFs y archivos de texto | partes `file`: PDF, txt, md, csv, json, código… |
 | 🧠 Conversaciones | envías el historial completo (sin estado) **o** pasas `session_id` y solo el mensaje nuevo |
 | 🧩 Salida estructurada | `response_format: json_schema` (validado, también llega como `parsed`) o `json_object` |
+| 🛠️ Herramientas (function calling) | las `tools` de tu app en cualquiera de los dos formatos, `tool_choice` `auto` / `required` (`any`) / una herramienta / `none`, llamadas en paralelo; la respuesta llega como `tool_calls` o `tool_use` ([detalles](#herramientas-function-calling)) |
 | 🤔 Esfuerzo de razonamiento | `reasoning_effort: low … max`; los tokens de thinking salen en `usage` |
 | 🎛️ Modelos | `sonnet`, `opus`, `haiku`, `fable` o ids completos como `claude-opus-5-5` |
 | 📊 Uso del plan | `GET /v1/limits` y `planbridge status` muestran tu uso de las ventanas de 5 h y 7 días |
 | ⚡ Procesos precalentados | deja un proceso de Claude Code arrancado para tu siguiente petición: primer token en ~1,5 s en vez de ~2,5 s |
 | 🛡️ Protecciones | key local, solo localhost, 2 en paralelo / 30 por minuto por defecto, timeouts, cancela si el cliente se va |
 
-**No soportado:** function calling / `tools`, `temperature` / `top_p` / `max_tokens` (se ignoran), embeddings, generar imágenes, ni el *texto* del razonamiento (Claude Code no lo devuelve). El primer token llega en unos 1,5 s (unos 2,5 s tras una pausa). Las peticiones gastan de los límites normales de tu plan.
+**No soportado:** `temperature` / `top_p` / `max_tokens` (se ignoran), embeddings, generar imágenes, ni el *texto* del razonamiento (Claude Code no lo devuelve). El primer token llega en unos 1,5 s (unos 2,5 s tras una pausa). Las peticiones gastan de los límites normales de tu plan.
+
+### Herramientas (function calling)
+
+Envía `tools` como a OpenAI (`{type: "function", function: {name, description, parameters}}`) o a Anthropic (`{name, description, input_schema}`). El modelo responde con `tool_calls` de OpenAI (`finish_reason: "tool_calls"`) o bloques `tool_use` de Anthropic (`stop_reason: "tool_use"`). Tu app ejecuta la herramienta y devuelve el resultado con un mensaje `role: "tool"` o un bloque `tool_result`, igual que con las APIs reales, así que los frameworks de agentes y los helpers de los SDK funcionan sin cambios.
+
+Claude Code sigue sin herramientas propias. PlanBridge describe tus herramientas en el system prompt y pide una respuesta estructurada (`--json-schema`) con la lista de llamadas; la entrada de cada llamada sigue el schema de su herramienta. `tool_choice` se traduce al schema: `required` / `any` y una herramienta concreta exigen al menos una llamada, `auto` permite ninguna y `none` envía la petición sin herramientas. `parallel_tool_calls: false` y `disable_parallel_tool_use` permiten como mucho una llamada.
+
+Límites: con herramientas la respuesta llega de una vez, así que `stream: true` recibe eventos de tool call válidos, pero todos al final. Las llamadas y resultados anteriores le llegan a Claude como texto en la transcripción, no como bloques nativos. El texto junto a las llamadas va siempre antes de ellas. Solo se admiten tus propias herramientas (custom/function), no las de servidor como la búsqueda web.
 
 La memoria, la búsqueda web y los agentes se dejan a propósito a cada app, para que cada una los haga a su manera. El skill le enseña a Claude cómo hacerlos: un bucle de agente con salida estructurada, memoria en la app y pasarle resultados de búsqueda ([snippets](skills/planbridge/references/snippets.md)).
 

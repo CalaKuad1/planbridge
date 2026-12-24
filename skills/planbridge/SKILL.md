@@ -61,12 +61,12 @@ PlanBridge is deliberately a plain model API. Each app adds the rest in its own 
 
 - **Long-term memory.** Store facts in the app (a JSON file, SQLite, localStorage) and put the relevant ones in the system prompt (`What you know about the user:\n- …`). To learn new facts, run a cheap `haiku` call after each turn with a `json_schema` like `{ "new_facts": string[] }` and save the result.
 - **Web search, files, databases.** The app fetches the data itself (search API, `fs.readFile`, SQL) and includes it in the user message, inside tags such as `<search_results>…</search_results>`.
-- **Agents / function calling.** Loop with structured output. Describe the available actions in the system prompt, then ask for `json_schema` `{ "action": enum[...|"final_answer"], "args": object, "answer": string }`. Execute the action in code, append the result as a user message, and repeat until `final_answer` (cap at ~8 steps). With `session_id`, send only the new result each step.
+- **Agents / function calling.** Pass `tools` (OpenAI or Anthropic format) and run the returned `tool_calls` / `tool_use` in the app, then send the results back; SDK tool helpers work. Or loop with structured output. Describe the available actions in the system prompt, then ask for `json_schema` `{ "action": enum[...|"final_answer"], "args": object, "answer": string }`. Execute the action in code, append the result as a user message, and repeat until `final_answer` (cap at ~8 steps). With `session_id`, send only the new result each step.
 - **Long chats.** Prefer `session_id` over resending a huge history. For stateless apps, summarise old turns with a `haiku` call once the history gets long.
 
 ## What does not work (design around it)
 
-- No native function calling / `tools` field (ignored). Use the structured-output loop above.
+- With `tools`, streaming sends the whole answer at the end, not token by token. Only the app's own tools, no server tools (web search etc.).
 - `temperature`, `top_p`, `max_tokens`, `stop` are ignored. Ask for length in the prompt.
 - No image generation, embeddings, or audio endpoints.
 - The thinking text is not returned (only `usage.completion_tokens_details.reasoning_tokens`).
